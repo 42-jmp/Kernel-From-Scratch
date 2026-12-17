@@ -71,7 +71,12 @@ Cargo reste facultatif et peut être utilisé pour faciliter le développement d
 Kernel-From-Scratch/
 ├── src/
 │   ├── boot.asm         # Démarrage assembleur
-│   └── main.rs          # Kernel Rust
+│   ├── main.rs          # Point d'entrée du kernel et gestionnaire de panique
+│   ├── vga.rs           # Interface écran (VGA 80×25, curseur, défilement, couleurs)
+│   ├── io.rs            # Ports d'entrée/sortie et arrêt du processeur
+│   ├── sync.rs          # Verrou actif (`Mutex`)
+│   ├── string.rs        # Helpers de chaînes (`strlen`, `strcmp`, `strncmp`)
+│   └── mem.rs           # `memcpy`, `memmove`, `memset`, `memcmp` exigés par le compilateur
 ├── grub/grub.cfg        # Configuration de démarrage GRUB
 ├── .toolchain/          # Bibliothèques Rust 32 bits
 ├── .gitignore           # Exclusions Git
@@ -84,7 +89,7 @@ Kernel-From-Scratch/
 └── README.md            # Documentation
 ```
 
-Les dossiers `build/`, `target/` et `.toolchain/` ne sont pas versionnés.
+Les dossiers `target/` et `.toolchain/` ne sont pas versionnés. Dans `build/`, seule l'image `kfs.iso` est versionnée, car le sujet exige de rendre une image virtuelle de moins de 10 Mo (elle fait environ 1,6 Mo).
 
 ## Environnement de développement
 
@@ -178,7 +183,7 @@ La cible Linux est utilisée comme base de compilation 32 bits. Le kernel ne doi
 
 ### Rust — `src/main.rs`
 
-Le fichier `main.rs` définit actuellement l'environnement minimal nécessaire au développement d'un kernel en Rust.
+Le fichier `main.rs` définit l'environnement minimal nécessaire au développement d'un kernel en Rust : attributs `no_std`/`no_main`, déclaration des modules, point d'entrée `kernel_main` appelé par l'assembleur, et gestionnaire de panique. Les extraits ci-dessous expliquent les attributs de base.
 
 ```rust
 #![no_std]
@@ -264,14 +269,39 @@ fn panic(_info: &PanicInfo) -> ! {
 | `-> !` | Type indiquant que la fonction ne retourne jamais |
 | `loop {}` | Boucle infinie empêchant la poursuite normale de l'exécution |
 
-Cette implémentation est temporaire.
+Cette version simplifiée est celle d'un kernel minimal. L'implémentation réelle est décrite plus bas (section « Gestionnaire de panique »).
 
-À terme, le gestionnaire de panique devra afficher les informations de l'erreur et arrêter proprement le processeur.
+### Interface écran — `src/vga.rs`
+
+Le module `vga` gère le mode texte VGA (80×25, mémoire à l'adresse `0xb8000`) :
+
+- `Color` et `ColorCode` : 16 couleurs de texte et de fond.
+- `Writer` : écriture de caractères et de chaînes, retours à la ligne (`\n`, `\r`, `\t`, retour arrière), défilement automatique quand l'écran est plein, curseur matériel mis à jour via les ports `0x3d4`/`0x3d5`.
+- Accès à la mémoire vidéo uniquement par lectures/écritures volatiles, pour que le compilateur ne les supprime ni ne les réordonne.
+- `Writer` est protégé par un `Mutex` (`vga::WRITER`), et implémente `core::fmt::Write`, ce qui donne les macros `kprint!` et `kprintln!` avec le formatage de `core`.
+
+```rust
+kprintln!("42");
+kprintln!("Hello {}", "kernel");
+```
+
+L'écran est initialisé par `vga::init()`, appelée depuis `kernel_main`.
+
+### Helpers — `src/string.rs` et `src/mem.rs`
+
+- `string.rs` : `strlen`, `strcmp`, `strncmp` pour les chaînes C, et leurs équivalents sûrs sur tranches.
+- `mem.rs` : `memcpy`, `memmove`, `memset`, `memcmp`. Sans libc, LLVM génère pourtant des appels à ces fonctions (copies de structures, formatage…). Elles sont écrites avec des accès volatils pour éviter que LLVM ne retransforme les boucles en appels récursifs.
+
+### Gestionnaire de panique
+
+En cas de panique, le kernel affiche `KERNEL PANIC` avec le message et l'emplacement dans le code, sur fond rouge, puis arrête le processeur avec `hlt`. Le verrou de l'écran est libéré avant l'affichage, au cas où la panique serait survenue pendant une écriture.
 
 ### Assembleur — `src/boot.asm`
 
 Contient l'en-tête Multiboot et le point d'entrée `_start`. Il désactive les
-interruptions, initialise une pile de 16 Kio et appelle `kernel_main`.
+interruptions, initialise une pile de 16 Kio, active SSE puis appelle `kernel_main`.
+
+SSE est activé car la bibliothèque `core` de Rust est précompilée avec SSE2. Sans cela, certaines fonctions (par exemple l'affichage d'une panique) provoquent une exception « instruction invalide », donc un triple fault.
 
 ### Linker script — `linker.ld`
 
@@ -434,8 +464,9 @@ Cette approche vise à assurer la compatibilité avec les différentes configura
 - [x] Configuration GRUB
 - [x] Génération de l'image ISO
 - [x] Premier démarrage du kernel
-- [ ] Interface d'affichage VGA
-- [x] Affichage minimal de `42` en mémoire VGA
+- [x] Interface d'affichage VGA (curseur, défilement, couleurs, `kprintln!`)
+- [x] Helpers de base (`strlen`, `strcmp`, `mem*`)
+- [x] Affichage de `42`
 
 ---
 

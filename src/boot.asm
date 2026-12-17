@@ -17,6 +17,17 @@ _start:
     cli
     cld
     mov esp, stack_top
+
+    ; Le `core` précompilé de Rust utilise SSE2 : on l'active (CR0.EM=0,
+    ; CR0.MP=1, CR4.OSFXSR=1, CR4.OSXMMEXCPT=1).
+    mov eax, cr0
+    and eax, ~(1 << 2)
+    or eax, 1 << 1
+    mov cr0, eax
+    mov eax, cr4
+    or eax, (3 << 9)
+    mov cr4, eax
+
     call kernel_main
 
 .halt:

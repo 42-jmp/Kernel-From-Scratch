@@ -1,3 +1,4 @@
 /target/
 /.toolchain/
-/build/
+/build/*
+!/build/kfs.iso

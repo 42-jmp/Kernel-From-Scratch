@@ -47,10 +47,12 @@ RUSTFLAGS   := --target $(TARGET)             \
                -C panic=abort                 \
                -C opt-level=2                 \
                -C relocation-model=static     \
-               -C overflow-checks=no
+               -C overflow-checks=no          \
+               -C no-redzone=yes
 
 ASMFLAGS    := -f elf32
-LDFLAGS     := -m elf_i386 -T linker.ld
+LDFLAGS     := -m elf_i386 -nostdlib --gc-sections --strip-all -T linker.ld
+GRUBFLAGS   := --compress=xz --fonts= --locales= --themes=
 QEMUFLAGS   := -machine accel=kvm:tcg -m 128M
 
 # ── Sources ────────────────────────────────────────────────────────────────── #
@@ -169,7 +171,7 @@ $(ISO): $(KERNEL) grub/grub.cfg
 	@mkdir -p $(ISO_DIR)/boot/grub
 	@cp $(KERNEL) $(ISO_DIR)/boot/
 	@cp grub/grub.cfg $(ISO_DIR)/boot/grub/
-	@$(GRUB) -o $@ $(ISO_DIR) > $(BUILD_DIR)/grub.log 2>&1 || { \
+	@$(GRUB) $(GRUBFLAGS) -o $@ $(ISO_DIR) > $(BUILD_DIR)/grub.log 2>&1 || { \
 		cat $(BUILD_DIR)/grub.log >&2; \
 		exit 1; \
 	}
