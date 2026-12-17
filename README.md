@@ -70,12 +70,16 @@ Cargo reste facultatif et peut être utilisé pour faciliter le développement d
 ```text
 Kernel-From-Scratch/
 ├── src/
-│   ├── boot.asm         # Démarrage assembleur (TODO)
+│   ├── boot.asm         # Démarrage assembleur
 │   └── main.rs          # Kernel Rust
+├── grub/grub.cfg        # Configuration de démarrage GRUB
 ├── .toolchain/          # Bibliothèques Rust 32 bits
 ├── .gitignore           # Exclusions Git
+├── .dockerignore        # Exclusions du contexte Docker
 ├── Cargo.lock           # Verrouillage des dépendances
 ├── Cargo.toml           # Configuration Rust
+├── Dockerfile           # Environnement de compilation
+├── linker.ld            # Organisation du kernel en mémoire
 ├── Makefile             # Système de compilation
 └── README.md            # Documentation
 ```
@@ -84,9 +88,42 @@ Les dossiers `build/`, `target/` et `.toolchain/` ne sont pas versionnés.
 
 ## Environnement de développement
 
-### Prérequis
+### Avec Docker
 
-Le projet est conçu pour fonctionner sur les machines de l'école 42, sans installation système supplémentaire et sans privilèges administrateur, sous réserve de la disponibilité des outils suivants :
+Seuls Docker et Make sont nécessaires sur la machine hôte : Rust, Cargo, la
+cible Rust 32 bits et les outils de compilation sont installés dans l'image.
+QEMU et KVM restent sur l'hôte.
+
+Depuis la racine du projet, compiler avec Docker :
+
+```bash
+make
+```
+
+Cette commande construit automatiquement l'image et conserve les fichiers
+générés dans le dépôt. Pour construire uniquement l'image :
+
+```bash
+make setup
+```
+
+Pour vérifier le code Rust sans installer Cargo sur l'hôte :
+
+```bash
+make check
+```
+
+Sur un hôte SELinux, ajouter si nécessaire `DOCKER_MOUNT_FLAGS=:z` à la
+commande. Podman est également pris en charge, y compris lorsque `docker` est
+un alias de Podman.
+
+L'ISO générée dans `build/kfs.iso` peut être lancée sur l'hôte avec `make run`.
+Le kernel minimal affiche `42` en haut à gauche de l'écran.
+
+### Prérequis sans Docker
+
+Pour compiler directement sur l'hôte, utiliser `make KFS_LOCAL=1`. Les outils
+suivants sont alors nécessaires :
 
 - `make`
 - `rustc`
@@ -184,7 +221,8 @@ Dans un programme classique, un environnement de démarrage prépare l'exécutio
 
 Notre kernel ne dispose pas de cet environnement.
 
-Le démarrage sera donc assuré par notre propre code assembleur.
+Le démarrage est assuré par notre propre code assembleur, qui appelle
+`kernel_main` après avoir initialisé la pile.
 
 ### `PanicInfo`
 
@@ -232,15 +270,17 @@ Cette implémentation est temporaire.
 
 ### Assembleur — `src/boot.asm`
 
-**TODO**
+Contient l'en-tête Multiboot et le point d'entrée `_start`. Il désactive les
+interruptions, initialise une pile de 16 Kio et appelle `kernel_main`.
 
 ### Linker script — `linker.ld`
 
-**TODO**
+Place le kernel à 1 Mio et organise ses sections, en conservant l'en-tête
+Multiboot au début du fichier.
 
 ### Configuration GRUB — `grub/grub.cfg`
 
-**TODO**
+Charge le kernel avec la commande GRUB `multiboot`.
 
 ## Système de compilation
 
@@ -290,8 +330,8 @@ Le Makefile automatise la construction du kernel, depuis les fichiers sources ju
 | Commande | Description |
 |---|---|
 | `make` | Compile le kernel et génère l'image ISO |
-| `make check` | Vérifie les outils nécessaires |
-| `make setup` | Prépare les bibliothèques Rust |
+| `make check` | Vérifie le code Rust |
+| `make setup` | Prépare l'environnement de compilation |
 | `make run` | Lance le kernel avec QEMU |
 | `make clean` | Supprime les fichiers compilés |
 | `make fclean` | Supprime les fichiers compilés et la toolchain locale |
@@ -309,7 +349,6 @@ KFS — Kernel From Scratch
 Rust / Assembly · x86 32-bit
 
 CHECK    Checking build environment
-SETUP    Preparing Rust toolchain
 ASM      src/boot.asm
 RUST     src/main.rs
 LINK     build/kfs.bin
@@ -379,7 +418,7 @@ Cette approche vise à assurer la compatibilité avec les différentes configura
 - [x] Récupération des bibliothèques Rust 32 bits
 - [x] Validation de `cargo check` en 32 bits
 - [x] Création du Makefile
-- [ ] Validation complète du Makefile
+- [x] Validation de la compilation et de la génération de l'ISO
 - [ ] Validation de KVM
 
 ### Kernel
@@ -387,16 +426,16 @@ Cette approche vise à assurer la compatibilité avec les différentes configura
 - [x] Désactivation de la bibliothèque standard
 - [x] Désactivation du point d'entrée Rust standard
 - [x] Gestionnaire de panique minimal
-- [ ] Initialisation assembleur validée
-- [ ] En-tête Multiboot validé
-- [ ] Initialisation de la pile
-- [ ] Linker script
-- [ ] Point d'entrée Rust
-- [ ] Configuration GRUB
-- [ ] Génération de l'image ISO
-- [ ] Premier démarrage du kernel
+- [x] Initialisation assembleur validée
+- [x] En-tête Multiboot validé
+- [x] Initialisation de la pile
+- [x] Linker script
+- [x] Point d'entrée Rust
+- [x] Configuration GRUB
+- [x] Génération de l'image ISO
+- [x] Premier démarrage du kernel
 - [ ] Interface d'affichage VGA
-- [ ] Affichage de `42`
+- [x] Affichage minimal de `42` en mémoire VGA
 
 ---
 

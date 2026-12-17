@@ -22,6 +22,10 @@ RUSTC       := rustc
 NASM        := nasm
 LD          := ld
 QEMU        := qemu-system-i386
+DOCKER      ?= docker
+DOCKER_IMAGE ?= kfs-build
+DOCKER_USER_FLAGS ?= $(if $(findstring podman,$(shell $(DOCKER) --version 2>/dev/null)),--userns=keep-id,--user $(shell id -u):$(shell id -g))
+DOCKER_MOUNT_FLAGS ?=
 
 GRUB        := $(shell command -v grub2-mkrescue 2>/dev/null || \
                        command -v grub-mkrescue 2>/dev/null)
@@ -31,8 +35,8 @@ GRUB        := $(shell command -v grub2-mkrescue 2>/dev/null || \
 TARGET      := i686-unknown-linux-gnu
 TOOLCHAIN   := $(CURDIR)/.toolchain
 VERSION     := $(shell $(RUSTC) --version 2>/dev/null | cut -d' ' -f2)
-SYSROOT     := $(TOOLCHAIN)/usr
-STAMP       := $(TOOLCHAIN)/.ready-$(VERSION)
+SYSROOT     ?= $(TOOLCHAIN)/usr
+STAMP       ?= $(TOOLCHAIN)/.ready-$(VERSION)
 
 # ── Flags ──────────────────────────────────────────────────────────────────── #
 
@@ -80,7 +84,9 @@ endef
 
 # ── Main targets ───────────────────────────────────────────────────────────── #
 
-.PHONY: all banner check setup run clean fclean re help
+.PHONY: all banner check setup run clean fclean re help _image
+
+ifeq ($(KFS_LOCAL),1)
 
 all: banner check $(ISO)
 	@printf "\n"
@@ -168,6 +174,25 @@ $(ISO): $(KERNEL) grub/grub.cfg
 		exit 1; \
 	}
 
+else
+
+_image:
+	@$(DOCKER) build -t $(DOCKER_IMAGE) .
+
+setup: _image
+
+all: _image
+	@$(DOCKER) run --rm $(DOCKER_USER_FLAGS) \
+		-v "$(CURDIR):/workspace$(DOCKER_MOUNT_FLAGS)" \
+		$(DOCKER_IMAGE) make all
+
+check: _image
+	@$(DOCKER) run --rm $(DOCKER_USER_FLAGS) \
+		-v "$(CURDIR):/workspace$(DOCKER_MOUNT_FLAGS)" \
+		$(DOCKER_IMAGE) cargo check --target $(TARGET)
+
+endif
+
 # ── Virtualization ─────────────────────────────────────────────────────────── #
 
 run: all
@@ -195,10 +220,10 @@ re: clean
 
 help:
 	@printf "\n$(BOLD)KFS — Available commands$(RESET)\n\n"
-	@printf "  $(CYAN)%-14s$(RESET) %s\n" \
+	@printf "  $(CYAN)%-18s$(RESET) %s\n" \
 		"make"        "Build the bootable kernel" \
-		"make check"  "Check required tools" \
-		"make setup"  "Prepare the Rust toolchain" \
+		"make check"  "Check Rust code" \
+		"make setup"  "Prepare the build environment" \
 		"make run"    "Start the kernel with QEMU / KVM" \
 		"make clean"  "Remove build files" \
 		"make fclean" "Remove build files and toolchain" \
