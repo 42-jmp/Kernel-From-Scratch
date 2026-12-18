@@ -16,9 +16,8 @@
 #
 #  `make help` liste toutes les commandes.
 #
-#  Si les outils (rustc, nasm, ld, grub-mkrescue, xorriso) sont installés,
-#  tout est compilé sur la machine. Sinon, la compilation passe par Docker
-#  (voir Dockerfile). Forcer un mode : `make KFS_LOCAL=1` ou `make KFS_LOCAL=0`.
+#  La compilation est locale. Rust est installé via rustup si nécessaire ;
+#  les autres outils (nasm, ld, grub-mkrescue, xorriso) doivent être installés.
 
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
@@ -63,20 +62,23 @@ QEMU        := qemu-system-i386
 GDB         := gdb
 GRUB_MKRESCUE := $(shell command -v grub2-mkrescue 2>/dev/null || command -v grub-mkrescue 2>/dev/null)
 
-REQUIRED_TOOLS := $(RUSTC) $(NASM) $(LD) $(OBJCOPY) xorriso
-MISSING_TOOLS  := $(foreach tool,$(REQUIRED_TOOLS),$(if $(shell command -v $(tool) 2>/dev/null),,$(tool)))
-MISSING_TOOLS  += $(if $(GRUB_MKRESCUE),,grub-mkrescue)
-KFS_LOCAL      ?= $(if $(strip $(MISSING_TOOLS)),0,1)
-
 # ── Toolchain Rust 32 bits ─────────────────────────────────────────────────── #
 #
-# Si `rustc` a déjà la bibliothèque `core` pour i686 (rustup, Docker), on
-# l'utilise. Sinon on la télécharge dans .toolchain/ (machines de l'école).
+# Si `rustc` a déjà la bibliothèque `core` pour i686 (rustup), on
+# l'utilise. Sinon, la cible `toolchain` installe rustup si nécessaire, puis
+# ajoute la cible i686.
 
 TARGET      := i686-unknown-linux-gnu
 TOOLCHAIN   := $(CURDIR)/.toolchain
-RUSTC_SYSROOT := $(shell $(RUSTC) --print sysroot 2>/dev/null)
-HAS_TARGET  := $(wildcard $(RUSTC_SYSROOT)/lib/rustlib/$(TARGET)/lib/libcore-*.rlib)
+CARGO_HOME  ?= $(HOME)/.cargo
+# `minimal` omet rust-docs tout en gardant rustdoc (composant rustc).
+RUSTUP_PROFILE ?= minimal
+export CARGO_HOME
+export PATH  := $(CARGO_HOME)/bin:$(PATH)
+RUSTUP      := $(shell command -v rustup 2>/dev/null || printf '%s\n' "$(CARGO_HOME)/bin/rustup")
+# Expansions récursives : prises en compte après une installation par `toolchain`.
+RUSTC_SYSROOT = $(shell $(RUSTC) --print sysroot 2>/dev/null)
+HAS_TARGET  = $(wildcard $(RUSTC_SYSROOT)/lib/rustlib/$(TARGET)/lib/libcore-*.rlib)
 SYSROOT     ?= $(if $(HAS_TARGET),$(RUSTC_SYSROOT),$(TOOLCHAIN)/usr)
 
 # ── Options de compilation ─────────────────────────────────────────────────── #
@@ -88,7 +90,8 @@ SYSROOT     ?= $(if $(HAS_TARGET),$(RUSTC_SYSROOT),$(TOOLCHAIN)/usr)
 #   -fno-rtti                   →  rien à faire : Rust n'a pas de RTTI
 #   -fno-stack-protector        →  rien à faire : rustc n'en ajoute pas
 
-RUSTFLAGS   := --target $(TARGET)                 \
+# Récursif lui aussi pour utiliser le sysroot détecté après `toolchain`.
+RUSTFLAGS   = --target $(TARGET)                  \
                --sysroot $(SYSROOT)               \
                --edition=2024                     \
                --crate-type staticlib             \
@@ -115,20 +118,10 @@ TEST_QEMUFLAGS := -machine accel=kvm:tcg -m 128M -serial stdio -display none \
 TEST_SUCCESS := 33
 TEST_TIMEOUT := 60
 
-# ── Docker ─────────────────────────────────────────────────────────────────── #
-
-DOCKER      ?= docker
-DOCKER_IMAGE ?= kfs-build
-DOCKER_USER_FLAGS ?= $(if $(findstring podman,$(shell $(DOCKER) --version 2>/dev/null)),--userns=keep-id,--user $(shell id -u):$(shell id -g))
-DOCKER_MOUNT_FLAGS ?=
-DOCKER_RUN  = $(DOCKER) run --rm $(DOCKER_USER_FLAGS) \
-              -v "$(CURDIR):/workspace$(DOCKER_MOUNT_FLAGS)" $(DOCKER_IMAGE)
-
 # ── Affichage ──────────────────────────────────────────────────────────────── #
 
 RESET       := \033[0m
 BOLD        := \033[1m
-DIM         := \033[2m
 CYAN        := \033[36m
 GREEN       := \033[32m
 RED         := \033[31m
@@ -137,11 +130,10 @@ log         = printf "$(CYAN)$(BOLD)%-8s$(RESET) %s\n" "$(1)" "$(2)"
 log_ok      = printf "$(GREEN)$(BOLD)%-8s$(RESET) %s\n" "OK" "$(1)"
 log_error   = printf "$(RED)$(BOLD)%-8s$(RESET) %s\n" "ERROR" "$(1)" >&2
 
-.PHONY: all iso check test doc run run-term debug gdb clean fclean re help \
-        toolchain docker-image
+.PHONY: all iso check test doc run run-term debug gdb clean fclean clean-rustup \
+        re help toolchain
 
 # ══════════════════════════════════════════════════════════════════════════════ #
-ifeq ($(KFS_LOCAL),1)
 # ── Compilation locale ─────────────────────────────────────────────────────── #
 
 all: $(ISO)
@@ -150,7 +142,21 @@ all: $(ISO)
 iso: all
 
 toolchain:
-	@sh $(TOOLS_DIR)/fetch-rust-std.sh "$(SYSROOT)" "$(TARGET)"
+	@if ! ls "$(SYSROOT)/lib/rustlib/$(TARGET)/lib"/libcore-*.rlib >/dev/null 2>&1; then \
+		if [ ! -x "$(RUSTUP)" ]; then \
+			$(call log,RUSTUP,installing rustup); \
+			if command -v curl >/dev/null 2>&1; then \
+				curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile "$(RUSTUP_PROFILE)" || exit 1; \
+			elif command -v wget >/dev/null 2>&1; then \
+				wget -qO- https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile "$(RUSTUP_PROFILE)" || exit 1; \
+			else \
+				$(call log_error,curl or wget is required to install rustup); \
+				exit 1; \
+			fi; \
+		fi; \
+		$(call log,RUSTUP,adding $(TARGET)); \
+		"$(RUSTUP)" target add "$(TARGET)"; \
+	fi
 
 $(BUILD_DIR):
 	@mkdir -p $@
@@ -216,20 +222,8 @@ doc: | $(BUILD_DIR) toolchain
 	@$(call log_ok,open $(BUILD_DIR)/doc/kernel/index.html in a browser)
 
 # ══════════════════════════════════════════════════════════════════════════════ #
-else
-# ── Compilation via Docker (outils absents de la machine) ──────────────────── #
 
-docker-image:
-	@$(call log,DOCKER,building image $(DOCKER_IMAGE) (missing:$(MISSING_TOOLS)))
-	@$(DOCKER) build -q -t $(DOCKER_IMAGE) . >/dev/null
-
-all iso check test doc: docker-image
-	@$(DOCKER_RUN) make KFS_LOCAL=1 $@
-
-endif
-# ══════════════════════════════════════════════════════════════════════════════ #
-
-# ── Exécution (toujours sur la machine hôte) ───────────────────────────────── #
+# ── Exécution ──────────────────────────────────────────────────────────────── #
 
 # Lance le kernel ; les logs du port série s'affichent dans ce terminal.
 run: all
@@ -261,6 +255,15 @@ fclean:
 	@$(call log,CLEAN,build directory and local toolchain)
 	@rm -rf $(BUILD_DIR) $(TOOLCHAIN)
 
+# Désinstalle rustup et toutes ses toolchains sans supprimer tout CARGO_HOME.
+clean-rustup:
+	@if [ -x "$(RUSTUP)" ]; then \
+		$(call log,RUSTUP,uninstalling rustup and all toolchains); \
+		"$(RUSTUP)" self uninstall -y; \
+	else \
+		$(call log,RUSTUP,rustup not found — nothing to do); \
+	fi
+
 re: fclean
 	@$(MAKE) all
 
@@ -268,7 +271,7 @@ re: fclean
 
 help:
 	@printf "\n$(BOLD)KFS — available commands$(RESET)\n\n"
-	@printf "  $(CYAN)%-14s$(RESET) %s\n" \
+	@printf "  $(CYAN)%-18s$(RESET) %s\n" \
 		"make"          "Build the kernel and the bootable image build/kfs.iso" \
 		"make run"      "Boot the kernel in QEMU (serial logs in this terminal)" \
 		"make run-term" "Boot the kernel with the screen drawn in the terminal" \
@@ -277,7 +280,7 @@ help:
 		"make doc"      "Generate the HTML documentation in build/doc" \
 		"make debug"    "Start QEMU paused, waiting for GDB" \
 		"make gdb"      "Attach GDB to 'make debug' (breaks on kernel_entry)" \
-		"make clean"    "Remove build files (keeps build/kfs.iso)" \
-		"make fclean"   "Remove everything that was generated" \
-		"make re"       "Rebuild everything from scratch"
-	@printf "\n$(DIM)Build mode: $(if $(filter 1,$(KFS_LOCAL)),local,Docker)$(RESET)\n\n"
+		"make clean"        "Remove build files (keeps build/kfs.iso)" \
+		"make fclean"       "Remove everything that was generated" \
+		"make clean-rustup" "Uninstall rustup and ALL its toolchains" \
+		"make re"           "Rebuild everything from scratch"

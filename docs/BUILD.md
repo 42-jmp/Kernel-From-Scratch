@@ -59,14 +59,17 @@ On appelle `rustc` directement (pas Cargo), avec la cible
 
 `rustc --print sysroot` indique où rustc cherche `core`. Si
 `<sysroot>/lib/rustlib/i686-unknown-linux-gnu/lib/libcore-*.rlib` existe
-(rustup, Docker), il est utilisé. Sinon `tools/fetch-rust-std.sh` :
+(rustup), il est utilisé. Sinon, la cible `toolchain` du Makefile :
 
-1. lit la version exacte de `rustc` (ex. 1.100.0) — `core` doit venir de la
-   **même** version du compilateur ;
-2. demande à `dnf` l'URL du paquet `rust-std-static-<version>` i686 ;
-3. le télécharge et l'extrait dans `.toolchain/usr/` (aucune installation,
-   aucun droit root) ;
-4. le Makefile passe `--sysroot .toolchain/usr` à rustc.
+1. installe `rustup` avec son installateur officiel s'il est absent (`curl`
+   ou `wget` est alors requis) ;
+2. ajoute la cible avec `rustup target add i686-unknown-linux-gnu`.
+
+Le profil est défini par `RUSTUP_PROFILE` (`minimal` par défaut), ce qui omet
+`rust-docs` sans retirer `rustdoc`.
+
+Le Makefile redétecte ensuite la cible et passe le sysroot correspondant à
+rustc avec `--sysroot`.
 
 Après une mise à jour de rustc sur la machine : `make fclean && make`.
 
@@ -86,20 +89,7 @@ Après une mise à jour de rustc sur la machine : `make fclean && make`.
 --themes=` retirent le superflu : l'image fait ~2 Mo. Le Makefile **refuse**
 une image de plus de 10 Mo (limite du sujet).
 
-## 6. Docker
-
-Si un outil manque, `make` construit l'image `kfs-build` (voir `Dockerfile`)
-et relance `make` dedans, le dossier du projet étant monté dans
-`/workspace`. Les fichiers produits appartiennent à l'utilisateur (option
-`--user` ou `--userns=keep-id` pour Podman). Variables utiles :
-
-```bash
-make KFS_LOCAL=0                 # forcer Docker
-make DOCKER=podman               # utiliser podman
-make DOCKER_MOUNT_FLAGS=:z       # hôte avec SELinux
-```
-
-## 7. Débogage
+## 6. Débogage
 
 ### Port série
 

@@ -26,12 +26,10 @@ make test     # lance les tests du kernel dans QEMU, sans fenêtre
 make help     # toutes les commandes
 ```
 
-`make` choisit tout seul :
-- **compilation locale** si `rustc`, `nasm`, `ld`, `objcopy`, `grub-mkrescue`
-  et `xorriso` sont installés. S'il manque la bibliothèque `core` 32 bits de
-  Rust, elle est téléchargée dans `.toolchain/` (voir [Toolchain](#toolchain-rust-32-bits)) ;
-- **compilation via Docker** sinon (seuls `docker` ou `podman` et `make` sont
-  nécessaires). Sur un hôte SELinux : `make DOCKER_MOUNT_FLAGS=:z`.
+`make` compile localement. Les outils `nasm`, `ld`, `objcopy`, `grub-mkrescue`
+et `xorriso` doivent être installés. Rust est installé avec `rustup` si
+nécessaire, puis la cible i686 est ajoutée (voir
+[Toolchain](#toolchain-rust-32-bits)).
 
 `make run` utilise toujours le QEMU de la machine hôte.
 
@@ -100,13 +98,11 @@ Le clavier est en **QWERTY (US)**. Sur un clavier AZERTY, QEMU envoie la
 ```text
 .
 ├── Makefile                 Compilation, image, exécution, tests, doc
-├── Dockerfile               Environnement de compilation de secours
 ├── Cargo.toml               Uniquement pour l'éditeur (rust-analyzer)
 ├── iso/
 │   ├── grub.cfg             Menu GRUB de l'image rendue
 │   └── grub-test.cfg        Menu GRUB de l'image de test
 ├── tools/
-│   ├── fetch-rust-std.sh    Télécharge `core` pour i686 (machines de l'école)
 │   └── gdbinit              Script utilisé par `make gdb`
 ├── docs/                    Documentation détaillée (voir ci-dessous)
 ├── build/kfs.iso            Image bootable rendue (seul fichier généré versionné)
@@ -149,17 +145,27 @@ Pour aller plus loin :
 |--------------------------------------------------|------------------------------------------------------|
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)   | Démarrage pas à pas, couches, chemin d'une touche et d'un `kprintln!` |
 | [`docs/SAFE_RUST.md`](docs/SAFE_RUST.md)         | Comment le projet isole `unsafe`, et comment écrire du code sûr |
-| [`docs/BUILD.md`](docs/BUILD.md)                 | Compilation Rust 32 bits, flags, linker, ISO, Docker, débogage |
+| [`docs/BUILD.md`](docs/BUILD.md)                 | Compilation Rust 32 bits, flags, linker, ISO, débogage         |
 | [`docs/NEXT_STEPS.md`](docs/NEXT_STEPS.md)       | Ce qui est déjà prêt pour KFS-2, 3, 4… et où brancher le code |
 | `make doc`                                       | Documentation de chaque module/fonction (HTML)       |
 
 ## Toolchain Rust 32 bits
 
-Le `rustc` des machines de l'école n'a que la bibliothèque `core` 64 bits, et
-`rustup` n'est pas disponible. `tools/fetch-rust-std.sh` télécharge le paquet
-Fedora `rust-std-static` **i686 de la même version que `rustc`** et l'extrait
-dans `.toolchain/`, sans rien installer. Si `rustc` possède déjà la cible
-(`rustup target add i686-unknown-linux-gnu`), elle est utilisée directement.
+La bibliothèque `core` **i686** est installée avec `rustup` :
+
+```sh
+rustup target add i686-unknown-linux-gnu
+```
+
+Le Makefile utilise une installation existante. Si `rustup` est absent, il
+l'installe avec son installateur officiel (`curl` ou `wget` est requis), puis
+exécute cette commande et utilise le sysroot de `rustc`.
+
+Les nouvelles installations utilisent le profil `minimal` : la documentation
+locale `rust-docs` est omise, mais `rustdoc` reste disponible pour `make doc`.
+Ce profil peut être changé avec `RUSTUP_PROFILE=default` lors de l'installation.
+Sur une installation existante, `rustup component remove rust-docs` supprime la
+documentation déjà présente pour la toolchain active.
 
 Détails dans [`docs/BUILD.md`](docs/BUILD.md).
 
@@ -177,4 +183,5 @@ Détails dans [`docs/BUILD.md`](docs/BUILD.md).
 | `make gdb`      | Attache GDB (arrêt sur `kernel_entry`)                             |
 | `make clean`    | Supprime les fichiers de compilation (garde `build/kfs.iso`)       |
 | `make fclean`   | Supprime tout ce qui a été généré (dont `.toolchain/`)             |
+| `make clean-rustup` | Désinstalle `rustup` et **toutes** ses toolchains               |
 | `make re`       | Recompile tout                                                     |

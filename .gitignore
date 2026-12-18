@@ -2,7 +2,7 @@
 /build/*
 !/build/kfs.iso
 
-# Bibliothèques Rust 32 bits téléchargées par tools/fetch-rust-std.sh
+# Ancienne toolchain Rust 32 bits locale
 /.toolchain/
 
 # Cargo (utilisé seulement par l'éditeur)
