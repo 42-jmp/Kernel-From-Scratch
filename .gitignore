@@ -1,4 +1,12 @@
-/target/
-/.toolchain/
+# Fichiers générés (seule l'image bootable est rendue, comme le demande le sujet)
 /build/*
 !/build/kfs.iso
+
+# Bibliothèques Rust 32 bits téléchargées par tools/fetch-rust-std.sh
+/.toolchain/
+
+# Cargo (utilisé seulement par l'éditeur)
+/target/
+
+# Sujets (trop lourds pour la limite de 10 Mo du rendu)
+*.pdf

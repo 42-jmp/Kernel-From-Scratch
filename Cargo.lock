@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "Kernel-From-Scratch"
+name = "kfs"
 version = "0.1.0"

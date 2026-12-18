@@ -1,0 +1,8 @@
+# Script GDB utilisé par `make gdb` (après `make debug` dans un autre terminal).
+set architecture i386
+set disassembly-flavor intel
+target remote localhost:1234
+# Premier code Rust exécuté. Exemples ensuite : `next`, `step`, `bt`,
+# `info registers`, `x/16x $esp`, `break kernel::kmain::kmain`.
+break kernel_entry
+continue

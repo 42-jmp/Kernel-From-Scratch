@@ -1,11 +1,26 @@
+# Le kernel se compile avec `make` (rustc appelé directement, voir Makefile).
+# Ce fichier sert uniquement aux éditeurs (rust-analyzer) pour comprendre le
+# projet ; `cargo build` ne produit pas d'image bootable.
+
 [package]
-name = "Kernel-From-Scratch"
+name = "kfs"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
-[dependencies]
+[lib]
+name = "kernel"
+path = "src/lib.rs"
+crate-type = ["staticlib"]
+test = false
+doctest = false
+bench = false
+
 [profile.dev]
 panic = "abort"
 
 [profile.release]
 panic = "abort"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kernel_test)"] }

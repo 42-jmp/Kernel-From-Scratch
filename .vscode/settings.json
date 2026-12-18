@@ -1,0 +1,6 @@
+{
+    "rust-analyzer.cargo.target": "i686-unknown-linux-gnu",
+    "rust-analyzer.cargo.allTargets": false,
+    "rust-analyzer.check.allTargets": false,
+    "files.associations": { "*.asm": "nasm", "*.ld": "linkerscript" }
+}

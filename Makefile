@@ -1,69 +1,130 @@
-
 # **************************************************************************** #
 #                            KERNEL FROM SCRATCH                               #
 # **************************************************************************** #
+#
+#  Chaîne de compilation :
+#
+#    src/arch/x86/boot.asm ──nasm──► boot.o ─────┐
+#                                                 ├──ld + linker.ld──► kfs.elf
+#    src/**/*.rs ──rustc──────────► libkernel.a ─┘                        │
+#                                                          objcopy --strip-all
+#                                                                         ▼
+#                                     grub-mkrescue + iso/grub.cfg ◄── kfs.bin
+#                                                │
+#                                                ▼
+#                                           build/kfs.iso  ──► QEMU
+#
+#  `make help` liste toutes les commandes.
+#
+#  Si les outils (rustc, nasm, ld, grub-mkrescue, xorriso) sont installés,
+#  tout est compilé sur la machine. Sinon, la compilation passe par Docker
+#  (voir Dockerfile). Forcer un mode : `make KFS_LOCAL=1` ou `make KFS_LOCAL=0`.
 
 .DEFAULT_GOAL := all
 .DELETE_ON_ERROR:
+MAKEFLAGS += --no-print-directory
 
-# ── Project ────────────────────────────────────────────────────────────────── #
+# ── Projet ─────────────────────────────────────────────────────────────────── #
 
 NAME        := kfs
 SRC_DIR     := src
-BUILD_DIR   := build
-ISO_DIR     := $(BUILD_DIR)/iso
+ARCH_DIR    := $(SRC_DIR)/arch/x86
+ISO_SRC     := iso
+TOOLS_DIR   := tools
 
-KERNEL      := $(BUILD_DIR)/$(NAME).bin
+# Ces variables changent pour la version de test (voir la règle `test`).
+BUILD_DIR   ?= build
+GRUB_CFG    ?= $(ISO_SRC)/grub.cfg
+RUST_CFG    ?=
+
+KERNEL_ELF  := $(BUILD_DIR)/$(NAME).elf
+KERNEL_BIN  := $(BUILD_DIR)/$(NAME).bin
 ISO         := $(BUILD_DIR)/$(NAME).iso
+ISO_DIR     := $(BUILD_DIR)/iso
+RUST_LIB    := $(BUILD_DIR)/libkernel.a
+RUST_DEP    := $(BUILD_DIR)/libkernel.d
+ASM_OBJ     := $(BUILD_DIR)/boot.o
 
-# ── Tools ──────────────────────────────────────────────────────────────────── #
+LINKER_SCRIPT := $(ARCH_DIR)/linker.ld
+ASM_SRC     := $(ARCH_DIR)/boot.asm
+RUST_ROOT   := $(SRC_DIR)/lib.rs
+
+# Taille maximale imposée par le sujet pour l'image.
+MAX_ISO_SIZE := 10485760
+
+# ── Outils ─────────────────────────────────────────────────────────────────── #
 
 RUSTC       := rustc
+RUSTDOC     := rustdoc
 NASM        := nasm
 LD          := ld
+OBJCOPY     := objcopy
 QEMU        := qemu-system-i386
+GDB         := gdb
+GRUB_MKRESCUE := $(shell command -v grub2-mkrescue 2>/dev/null || command -v grub-mkrescue 2>/dev/null)
+
+REQUIRED_TOOLS := $(RUSTC) $(NASM) $(LD) $(OBJCOPY) xorriso
+MISSING_TOOLS  := $(foreach tool,$(REQUIRED_TOOLS),$(if $(shell command -v $(tool) 2>/dev/null),,$(tool)))
+MISSING_TOOLS  += $(if $(GRUB_MKRESCUE),,grub-mkrescue)
+KFS_LOCAL      ?= $(if $(strip $(MISSING_TOOLS)),0,1)
+
+# ── Toolchain Rust 32 bits ─────────────────────────────────────────────────── #
+#
+# Si `rustc` a déjà la bibliothèque `core` pour i686 (rustup, Docker), on
+# l'utilise. Sinon on la télécharge dans .toolchain/ (machines de l'école).
+
+TARGET      := i686-unknown-linux-gnu
+TOOLCHAIN   := $(CURDIR)/.toolchain
+RUSTC_SYSROOT := $(shell $(RUSTC) --print sysroot 2>/dev/null)
+HAS_TARGET  := $(wildcard $(RUSTC_SYSROOT)/lib/rustlib/$(TARGET)/lib/libcore-*.rlib)
+SYSROOT     ?= $(if $(HAS_TARGET),$(RUSTC_SYSROOT),$(TOOLCHAIN)/usr)
+
+# ── Options de compilation ─────────────────────────────────────────────────── #
+#
+# Équivalents Rust des options C demandées par le sujet :
+#   -nostdlib / -nodefaultlibs  →  #![no_std] + édition des liens avec -nostdlib
+#   -fno-builtin                →  nos propres memcpy/memset (src/klib/mem.rs)
+#   -fno-exceptions             →  -C panic=abort (pas de déroulement de pile)
+#   -fno-rtti                   →  rien à faire : Rust n'a pas de RTTI
+#   -fno-stack-protector        →  rien à faire : rustc n'en ajoute pas
+
+RUSTFLAGS   := --target $(TARGET)                 \
+               --sysroot $(SYSROOT)               \
+               --edition=2024                     \
+               --crate-type staticlib             \
+               --crate-name kernel                \
+               -C panic=abort                     \
+               -C opt-level=2                     \
+               -C relocation-model=static         \
+               -C no-redzone=yes                  \
+               -C force-frame-pointers=yes        \
+               -C overflow-checks=yes             \
+               -C debug-assertions=yes            \
+               -C debuginfo=2                     \
+               --check-cfg 'cfg(kernel_test)'     \
+               $(RUST_CFG)
+
+ASMFLAGS    := -f elf32 -g -F dwarf
+LDFLAGS     := -m elf_i386 -nostdlib --gc-sections -T $(LINKER_SCRIPT)
+GRUBFLAGS   := --compress=xz --fonts= --locales= --themes=
+
+QEMUFLAGS   := -machine accel=kvm:tcg -m 128M -serial stdio
+TEST_QEMUFLAGS := -machine accel=kvm:tcg -m 128M -serial stdio -display none \
+                  -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04
+# Code de sortie de QEMU quand les tests réussissent : (0x10 << 1) | 1.
+TEST_SUCCESS := 33
+TEST_TIMEOUT := 60
+
+# ── Docker ─────────────────────────────────────────────────────────────────── #
+
 DOCKER      ?= docker
 DOCKER_IMAGE ?= kfs-build
 DOCKER_USER_FLAGS ?= $(if $(findstring podman,$(shell $(DOCKER) --version 2>/dev/null)),--userns=keep-id,--user $(shell id -u):$(shell id -g))
 DOCKER_MOUNT_FLAGS ?=
+DOCKER_RUN  = $(DOCKER) run --rm $(DOCKER_USER_FLAGS) \
+              -v "$(CURDIR):/workspace$(DOCKER_MOUNT_FLAGS)" $(DOCKER_IMAGE)
 
-GRUB        := $(shell command -v grub2-mkrescue 2>/dev/null || \
-                       command -v grub-mkrescue 2>/dev/null)
-
-# ── Rust toolchain ─────────────────────────────────────────────────────────── #
-
-TARGET      := i686-unknown-linux-gnu
-TOOLCHAIN   := $(CURDIR)/.toolchain
-VERSION     := $(shell $(RUSTC) --version 2>/dev/null | cut -d' ' -f2)
-SYSROOT     ?= $(TOOLCHAIN)/usr
-STAMP       ?= $(TOOLCHAIN)/.ready-$(VERSION)
-
-# ── Flags ──────────────────────────────────────────────────────────────────── #
-
-RUSTFLAGS   := --target $(TARGET)             \
-               --sysroot $(SYSROOT)           \
-               --edition=2024                 \
-               --crate-type staticlib         \
-               -C panic=abort                 \
-               -C opt-level=2                 \
-               -C relocation-model=static     \
-               -C overflow-checks=no          \
-               -C no-redzone=yes
-
-ASMFLAGS    := -f elf32
-LDFLAGS     := -m elf_i386 -nostdlib --gc-sections --strip-all -T linker.ld
-GRUBFLAGS   := --compress=xz --fonts= --locales= --themes=
-QEMUFLAGS   := -machine accel=kvm:tcg -m 128M
-
-# ── Sources ────────────────────────────────────────────────────────────────── #
-
-RUST_SRC    := $(shell find $(SRC_DIR) -name '*.rs')
-ASM_SRC     := $(SRC_DIR)/boot.asm
-
-RUST_LIB    := $(BUILD_DIR)/libkernel.a
-ASM_OBJ     := $(BUILD_DIR)/boot.o
-
-# ── Terminal ───────────────────────────────────────────────────────────────── #
+# ── Affichage ──────────────────────────────────────────────────────────────── #
 
 RESET       := \033[0m
 BOLD        := \033[1m
@@ -72,163 +133,151 @@ CYAN        := \033[36m
 GREEN       := \033[32m
 RED         := \033[31m
 
-define log
-	printf "$(CYAN)$(BOLD)%-8s$(RESET) %s\n" "$(1)" "$(2)"
-endef
+log         = printf "$(CYAN)$(BOLD)%-8s$(RESET) %s\n" "$(1)" "$(2)"
+log_ok      = printf "$(GREEN)$(BOLD)%-8s$(RESET) %s\n" "OK" "$(1)"
+log_error   = printf "$(RED)$(BOLD)%-8s$(RESET) %s\n" "ERROR" "$(1)" >&2
 
-define log_success
-	printf "$(GREEN)$(BOLD)%-8s$(RESET) %s\n" "OK" "$(1)"
-endef
+.PHONY: all iso check test doc run run-term debug gdb clean fclean re help \
+        toolchain docker-image
 
-define log_error
-	printf "$(RED)$(BOLD)%-8s$(RESET) %s\n" "ERROR" "$(1)" >&2
-endef
-
-# ── Main targets ───────────────────────────────────────────────────────────── #
-
-.PHONY: all banner check setup run clean fclean re help _image
-
+# ══════════════════════════════════════════════════════════════════════════════ #
 ifeq ($(KFS_LOCAL),1)
+# ── Compilation locale ─────────────────────────────────────────────────────── #
 
-all: banner check $(ISO)
-	@printf "\n"
-	@$(call log_success,Build successful — $(ISO))
-	@printf "$(DIM)Run with: make run$(RESET)\n\n"
+all: $(ISO)
+	@$(call log_ok,$(ISO) ($$(du -h $(ISO) | cut -f1)) — run it with: make run)
 
-banner:
-	@printf "\n$(BOLD)KFS — Kernel From Scratch$(RESET)\n"
-	@printf "$(DIM)Rust / Assembly · x86 32-bit$(RESET)\n\n"
+iso: all
 
-# ── Environment ────────────────────────────────────────────────────────────── #
-
-check:
-	@$(call log,CHECK,Checking build environment)
-	@for cmd in $(RUSTC) $(NASM) $(LD) xorriso; do \
-		if ! command -v $$cmd >/dev/null 2>&1; then \
-			$(call log_error,Missing tool: $$cmd); \
-			exit 1; \
-		fi; \
-	done
-	@test -n "$(GRUB)" || { \
-		$(call log_error,GRUB not found); \
-		exit 1; \
-	}
-
-# ── Toolchain setup ────────────────────────────────────────────────────────── #
-
-setup: $(STAMP)
-	@$(call log_success,Rust toolchain ready)
-
-$(STAMP): | check
-	@$(call log,SETUP,Preparing Rust toolchain)
-	@mkdir -p "$(TOOLCHAIN)"
-	@set -e; \
-	if ! find "$(SYSROOT)/lib/rustlib/$(TARGET)/lib" \
-		-name 'libcore-*.rlib' 2>/dev/null | grep -q .; then \
-		for cmd in dnf curl rpm2cpio cpio; do \
-			command -v $$cmd >/dev/null 2>&1 || { \
-				$(call log_error,Missing tool: $$cmd); \
-				exit 1; \
-			}; \
-		done; \
-		$(call log,FETCH,Rust $(VERSION) — i686 libraries); \
-		url=$$(dnf -q repoquery --arch=i686 --location \
-			"rust-std-static-$(VERSION)" | head -n 1); \
-		test -n "$$url" || { \
-			$(call log_error,No compatible Rust package found); \
-			exit 1; \
-		}; \
-		curl -fsSL "$$url" -o "$(TOOLCHAIN)/rust.rpm"; \
-		cd "$(TOOLCHAIN)"; \
-		rpm2cpio rust.rpm | cpio -idm --quiet; \
-		rm -f rust.rpm; \
-	fi
-	@touch "$@"
-
-# ── Compilation ────────────────────────────────────────────────────────────── #
+toolchain:
+	@sh $(TOOLS_DIR)/fetch-rust-std.sh "$(SYSROOT)" "$(TARGET)"
 
 $(BUILD_DIR):
 	@mkdir -p $@
 
-$(ASM_OBJ): $(ASM_SRC) | $(BUILD_DIR) check
+$(ASM_OBJ): $(ASM_SRC) | $(BUILD_DIR)
 	@$(call log,ASM,$<)
 	@$(NASM) $(ASMFLAGS) $< -o $@
 
-$(RUST_LIB): $(RUST_SRC) $(STAMP) | $(BUILD_DIR)
-	@$(call log,RUST,$(SRC_DIR)/main.rs)
-	@$(RUSTC) $(RUSTFLAGS) $(SRC_DIR)/main.rs -o $@
+# rustc écrit dans libkernel.d la liste des fichiers .rs utilisés : make sait
+# ainsi quoi recompiler quand un fichier change.
+$(RUST_LIB): $(RUST_ROOT) | $(BUILD_DIR) toolchain
+	@$(call log,RUST,$(RUST_ROOT)$(if $(RUST_CFG), [$(RUST_CFG)]))
+	@$(RUSTC) $(RUSTFLAGS) --emit=link=$@,dep-info=$(RUST_DEP) $<
+	@sed -i 's|^libkernel.a:|$@:|' $(RUST_DEP)
 
-# ── Linking ────────────────────────────────────────────────────────────────── #
+-include $(RUST_DEP)
 
-$(KERNEL): $(ASM_OBJ) $(RUST_LIB) linker.ld
+$(KERNEL_ELF): $(ASM_OBJ) $(RUST_LIB) $(LINKER_SCRIPT)
 	@$(call log,LINK,$@)
 	@$(LD) $(LDFLAGS) $(ASM_OBJ) $(RUST_LIB) -o $@
 
-# ── Bootable image ─────────────────────────────────────────────────────────── #
+# kfs.elf garde les symboles (pour GDB) ; kfs.bin, sans, va dans l'ISO.
+$(KERNEL_BIN): $(KERNEL_ELF)
+	@$(call log,STRIP,$@)
+	@$(OBJCOPY) --strip-all $< $@
 
-$(ISO): $(KERNEL) grub/grub.cfg
+$(ISO): $(KERNEL_BIN) $(GRUB_CFG)
 	@$(call log,ISO,$@)
 	@mkdir -p $(ISO_DIR)/boot/grub
-	@cp $(KERNEL) $(ISO_DIR)/boot/
-	@cp grub/grub.cfg $(ISO_DIR)/boot/grub/
-	@$(GRUB) $(GRUBFLAGS) -o $@ $(ISO_DIR) > $(BUILD_DIR)/grub.log 2>&1 || { \
-		cat $(BUILD_DIR)/grub.log >&2; \
-		exit 1; \
-	}
+	@cp $(KERNEL_BIN) $(ISO_DIR)/boot/$(NAME).bin
+	@cp $(GRUB_CFG) $(ISO_DIR)/boot/grub/grub.cfg
+	@$(GRUB_MKRESCUE) $(GRUBFLAGS) -o $@ $(ISO_DIR) > $(BUILD_DIR)/grub.log 2>&1 || { \
+		cat $(BUILD_DIR)/grub.log >&2; exit 1; }
+	@size=$$(stat -c %s $@); if [ $$size -gt $(MAX_ISO_SIZE) ]; then \
+		$(call log_error,image too big: $$size bytes > 10 MB); rm -f $@; exit 1; fi
 
+# Vérifie le code sans produire de binaire (rapide), versions normale et test.
+check: | $(BUILD_DIR) toolchain
+	@$(call log,CHECK,kernel)
+	@$(RUSTC) $(RUSTFLAGS) --emit=metadata -o $(BUILD_DIR)/check.rmeta $(RUST_ROOT)
+	@$(call log,CHECK,kernel [--cfg kernel_test])
+	@$(RUSTC) $(RUSTFLAGS) --cfg kernel_test --emit=metadata -o $(BUILD_DIR)/check.rmeta $(RUST_ROOT)
+	@$(call log_ok,no errors)
+
+# Compile une version spéciale du kernel qui exécute les tests puis quitte
+# QEMU ; le code de sortie dit si tout est passé.
+test:
+	@$(MAKE) BUILD_DIR=$(BUILD_DIR)/test GRUB_CFG=$(ISO_SRC)/grub-test.cfg \
+		RUST_CFG="--cfg kernel_test" $(BUILD_DIR)/test/$(NAME).iso
+	@$(call log,TEST,booting the test kernel in QEMU)
+	@timeout $(TEST_TIMEOUT) $(QEMU) $(TEST_QEMUFLAGS) -cdrom $(BUILD_DIR)/test/$(NAME).iso; \
+	status=$$?; \
+	if [ $$status -eq $(TEST_SUCCESS) ]; then $(call log_ok,all tests passed); \
+	elif [ $$status -eq 124 ]; then $(call log_error,timeout after $(TEST_TIMEOUT)s); exit 1; \
+	else $(call log_error,tests failed (QEMU exit code $$status)); exit 1; fi
+
+# Documentation HTML générée depuis les commentaires `///` et `//!`.
+doc: | $(BUILD_DIR) toolchain
+	@$(call log,DOC,$(BUILD_DIR)/doc/kernel/index.html)
+	@$(RUSTDOC) --target $(TARGET) --sysroot $(SYSROOT) --edition=2024 \
+		--crate-type staticlib --crate-name kernel --document-private-items \
+		--check-cfg 'cfg(kernel_test)' -o $(BUILD_DIR)/doc $(RUST_ROOT)
+	@$(call log_ok,open $(BUILD_DIR)/doc/kernel/index.html in a browser)
+
+# ══════════════════════════════════════════════════════════════════════════════ #
 else
+# ── Compilation via Docker (outils absents de la machine) ──────────────────── #
 
-_image:
-	@$(DOCKER) build -t $(DOCKER_IMAGE) .
+docker-image:
+	@$(call log,DOCKER,building image $(DOCKER_IMAGE) (missing:$(MISSING_TOOLS)))
+	@$(DOCKER) build -q -t $(DOCKER_IMAGE) . >/dev/null
 
-setup: _image
-
-all: _image
-	@$(DOCKER) run --rm $(DOCKER_USER_FLAGS) \
-		-v "$(CURDIR):/workspace$(DOCKER_MOUNT_FLAGS)" \
-		$(DOCKER_IMAGE) make all
-
-check: _image
-	@$(DOCKER) run --rm $(DOCKER_USER_FLAGS) \
-		-v "$(CURDIR):/workspace$(DOCKER_MOUNT_FLAGS)" \
-		$(DOCKER_IMAGE) cargo check --target $(TARGET)
+all iso check test doc: docker-image
+	@$(DOCKER_RUN) make KFS_LOCAL=1 $@
 
 endif
+# ══════════════════════════════════════════════════════════════════════════════ #
 
-# ── Virtualization ─────────────────────────────────────────────────────────── #
+# ── Exécution (toujours sur la machine hôte) ───────────────────────────────── #
 
+# Lance le kernel ; les logs du port série s'affichent dans ce terminal.
 run: all
-	@command -v $(QEMU) >/dev/null 2>&1 || { \
-		$(call log_error,QEMU not found); \
-		exit 1; \
-	}
-	@$(call log,QEMU,Starting kernel — KVM preferred / TCG fallback)
+	@$(call log,QEMU,$(ISO) — serial output below, close the window to quit)
 	@$(QEMU) $(QEMUFLAGS) -cdrom $(ISO)
 
-# ── Cleaning ───────────────────────────────────────────────────────────────── #
+# Même chose, mais l'écran VGA s'affiche dans le terminal (utile en SSH).
+# Quitter : Échap puis 2, puis taper `quit` (moniteur QEMU).
+run-term: all
+	@$(QEMU) -machine accel=kvm:tcg -m 128M -display curses -cdrom $(ISO)
 
+# Démarre QEMU en pause, en attente de GDB (lancer `make gdb` à côté).
+debug: all
+	@$(call log,DEBUG,QEMU waits for GDB on :1234 — run 'make gdb' in another terminal)
+	@$(QEMU) $(QEMUFLAGS) -no-reboot -no-shutdown -s -S -cdrom $(ISO)
+
+gdb:
+	@$(GDB) -q -x $(TOOLS_DIR)/gdbinit $(KERNEL_ELF)
+
+# ── Nettoyage ──────────────────────────────────────────────────────────────── #
+
+# `clean` garde l'image rendue (build/kfs.iso, versionnée), `fclean` non.
 clean:
-	@$(call log,CLEAN,Removing build files)
-	@rm -rf $(BUILD_DIR)
+	@$(call log,CLEAN,build files)
+	@find $(BUILD_DIR) -mindepth 1 -not -name '$(NAME).iso' -delete 2>/dev/null || true
+	@rm -rf $(BUILD_DIR)/test $(BUILD_DIR)/iso $(BUILD_DIR)/doc
 
-fclean: clean
-	@$(call log,CLEAN,Removing local toolchain)
-	@rm -rf $(TOOLCHAIN)
+fclean:
+	@$(call log,CLEAN,build directory and local toolchain)
+	@rm -rf $(BUILD_DIR) $(TOOLCHAIN)
 
-re: clean
-	@$(MAKE) --no-print-directory all
+re: fclean
+	@$(MAKE) all
 
-# ── Help ───────────────────────────────────────────────────────────────────── #
+# ── Aide ───────────────────────────────────────────────────────────────────── #
 
 help:
-	@printf "\n$(BOLD)KFS — Available commands$(RESET)\n\n"
-	@printf "  $(CYAN)%-18s$(RESET) %s\n" \
-		"make"        "Build the bootable kernel" \
-		"make check"  "Check Rust code" \
-		"make setup"  "Prepare the build environment" \
-		"make run"    "Start the kernel with QEMU / KVM" \
-		"make clean"  "Remove build files" \
-		"make fclean" "Remove build files and toolchain" \
-		"make re"     "Rebuild the kernel" \
-		"make help"   "Display available commands"
-	@printf "\n"
+	@printf "\n$(BOLD)KFS — available commands$(RESET)\n\n"
+	@printf "  $(CYAN)%-14s$(RESET) %s\n" \
+		"make"          "Build the kernel and the bootable image build/kfs.iso" \
+		"make run"      "Boot the kernel in QEMU (serial logs in this terminal)" \
+		"make run-term" "Boot the kernel with the screen drawn in the terminal" \
+		"make test"     "Run the in-kernel test suite in a headless QEMU" \
+		"make check"    "Type-check the code quickly, without building" \
+		"make doc"      "Generate the HTML documentation in build/doc" \
+		"make debug"    "Start QEMU paused, waiting for GDB" \
+		"make gdb"      "Attach GDB to 'make debug' (breaks on kernel_entry)" \
+		"make clean"    "Remove build files (keeps build/kfs.iso)" \
+		"make fclean"   "Remove everything that was generated" \
+		"make re"       "Rebuild everything from scratch"
+	@printf "\n$(DIM)Build mode: $(if $(filter 1,$(KFS_LOCAL)),local,Docker)$(RESET)\n\n"
